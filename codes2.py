@@ -10,9 +10,6 @@ betavals_t: TypeAlias = np.ndarray # array of ints between 0 and M of length L
 Pl_t: TypeAlias = np.ndarray       # array of positive floats of length L
 y_t: TypeAlias = np.ndarray        # array of floats of length n
 
-# def generate_betavals(code: SparseRegressionCode) -> betavals_t:
-#     return np.array(np.random.rand(code.L)*code.M, dtype=np.int32)
-
 class CodeException(Exception):
 
     def __init__(self, *args, **kwargs):
@@ -48,7 +45,6 @@ class Channel:
         self.sigma = sigma
         self.P = P
         self.D = D
-
 
 class SparseRegressionCode:
 
@@ -101,6 +97,10 @@ class SparseRegressionCode:
 
     def generate_source_y(self) -> y_t:
         return np.random.randn(self.n)
+
+    def generate_betavals(self) -> betavals_t:
+        return np.array(np.random.rand(self.L)*self.M, dtype=np.int32)
+
 
 class PowerAlloc:
 

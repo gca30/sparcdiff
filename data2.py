@@ -9,27 +9,28 @@ METHOD_AMP = 1
 METHOD_DIF = 2
 METHOD_DIFAB = 3
 
-COL_M = 0
-COL_L = 1
-COL_R = 2
-COL_method = 3
-COL_PA_strategy = 4
-COL_PA_f1 = 5
-COL_PA_f2 = 6
-COL_dif_totalt = 7
-COL_dif_delta = 8
-COL_amp_lamda = 9
-COL_amp_iters = 10
-COL_numsamples = 11
-COL_D = 12
-COL_Dstd = 13
-COL_u = 14
-COL_pu = 15
-TOTAL_COLS = 16
+COL_ChanCap = 0
+COL_M = 1
+COL_L = 2
+COL_R = 3
+COL_method = 4
+COL_PA_strategy = 5
+COL_PA_f1 = 6
+COL_PA_f2 = 7
+COL_dif_totalt = 8
+COL_dif_delta = 9
+COL_amp_lamda = 10
+COL_amp_iters = 11
+COL_numsamples = 12
+COL_D = 13
+COL_Dstd = 14
+COL_u = 15
+COL_pu = 16
+TOTAL_COLS = 17
 
 difdata = np.zeros((0, TOTAL_COLS))
 
-def do_run(M: int, L: int, R: float, method: int, 
+def do_run(M: int, L: int, R: float, chancap: float, method: int, 
     pa_strategy: int, pa_f1: float, pa_f2: float, 
     dif_totalt: float, dif_delta: float, 
     amp_lamda: float, amp_iters: int, num_samples: int):
@@ -59,7 +60,13 @@ def do_run(M: int, L: int, R: float, method: int,
             encoder = ABDiffusionEncoder(code, pa, totalt=dif_totalt, deltat=dif_delta, amp_iters=amp_iters, amp_lamda=amp_lamda)
         else:
             raise Exception("Method not yet implemented")
-        _, D, u, pu = encoder.encodeu(code.generate_source_y())
+        y = code.generate_source_y()
+        if chancap > 0:
+            y = code.A @ pa.dequantize(code.generate_betavals())
+            D = Channel(C=chancap*code.R).D
+            y += np.random.randn(code.n)*np.sqrt(D/(1-D))
+
+        _, D, u, pu = encoder.encodeu(y)
         # if D > 2 or D < 0:
         #     print(f'  Got distortion D={D}')
         #     valid_trials -= 1
@@ -99,7 +106,7 @@ def pa_str(strategy, f1, f2):
     else:
         return '???'
 
-def request_run(M: int, L: int, R: float, method: int, 
+def request_run(M: int, L: int, R: float, chancap: float, method: int, 
     pa_strategy: int, pa_f1: float, pa_f2: float, 
     dif_totalt: float, dif_delta: float, 
     amp_lamda: float, amp_iters: int, num_samples: int, force=False):
@@ -114,13 +121,14 @@ def request_run(M: int, L: int, R: float, method: int,
 
     # find the row
     row = np.array([
-        M, L, R, method, pa_strategy, pa_f1, pa_f2, 
+        chancap, M, L, R, method, pa_strategy, pa_f1, pa_f2, 
         dif_totalt, dif_delta, amp_lamda, amp_iters,
         0, 0, 0, 0, 0
     ])
     query_index = -1
     if len(difdata) != 0:
         query = (
+            np.isclose(difdata[:, COL_ChanCap], chancap, rtol=1e-2) &
             (difdata[:, COL_M] == M) &
             (difdata[:, COL_L] == L) &
             np.isclose(difdata[:, COL_R], R, rtol=1e-2) &
@@ -144,7 +152,7 @@ def request_run(M: int, L: int, R: float, method: int,
     if target_samples > row[COL_numsamples]:
         extra_samples = int(target_samples-row[COL_numsamples])
         print(f'  -> Running {extra_samples} trials')
-        reached_samples, D, Dstd, u, pu = do_run(M, L, R, method, pa_strategy, pa_f1, pa_f2, dif_totalt, dif_delta, amp_lamda, amp_iters, extra_samples)
+        reached_samples, D, Dstd, u, pu = do_run(M, L, R, chancap, method, pa_strategy, pa_f1, pa_f2, dif_totalt, dif_delta, amp_lamda, amp_iters, extra_samples)
         new_D, new_Dstd, new_u, new_pu = recompute_stds_of_run(
             row[COL_numsamples], row[COL_D], row[COL_Dstd], row[COL_u], row[COL_pu],
             extra_samples, D, Dstd, u, pu
@@ -171,12 +179,12 @@ def request_run(M: int, L: int, R: float, method: int,
 #     ])
 #     plt.plot(Rs, data[:, 0], fmt, **kwargs)
 
-def plot_curve(Rs, method, M=32, L=128,
+def plot_curve(Rs, method, chancap=-1, M=32, L=128,
     pa=PowerAlloc.MODIFIED, a=0.85, f=0.7,
     time=1.0, delta=0.1, lamda=1, iters=15, 
     trials=20, fmt='-o', **kwargs):
     data = np.array([
-        request_run(M, L, R, method, pa, a, f, time, delta, lamda, iters, trials) for R in Rs
+        request_run(M, L, R, chancap, method, pa, a, f, time, delta, lamda, iters, trials) for R in Rs
     ])
     plt.plot(Rs, data[:, 0], fmt, **kwargs)
 
@@ -193,21 +201,55 @@ def plot_rd_empty():
     plt.xlim(0, 2)
     plt.show()
 
-def plot_rd_greedy():
+def plot_rd_planted(chancap):
 
     Rs = np.arange(0.3, 1.4, 0.05)
 
     # greedy
     plot_curve(Rs, METHOD_GREEDY, pa=PowerAlloc.GREEDY, trials=100, fmt='--', label='Greedy', color='gray', alpha=0.8)
-
-    plot_curve(Rs, METHOD_AMP, trials=60, lamda=1.1, label='Decimation', color='orange')
-    plot_curve(Rs, METHOD_DIF, trials=60, lamda=1.1, fmt='-s', label='Diffusion, $\\beta$ side channel', color='purple')
-    plot_curve(Rs, METHOD_DIFAB, trials=60, lamda=1.1, fmt='-D', label='Diffusion, $A\\beta$ side-channel', color='blue')
+    plot_curve(Rs, METHOD_AMP,    chancap, trials=20, lamda=1.1, label='AMP', color='orange')
+    plot_curve(Rs, METHOD_DIF,    chancap, trials=20, lamda=1.1, fmt='-s', label='Diffusion, $\\beta$ side channel', color='purple')
+    plot_curve(Rs, METHOD_DIFAB,  chancap, trials=20, lamda=1.1, fmt='-D', label='Diffusion, $A\\beta$ side-channel', color='blue')
     plt.plot(Rs, np.exp(-2*Rs), label='$D^\\star(R)$', linewidth=2, color='black')
     plt.ylabel('Distortion')
     plt.xlabel('Rate (nats/value)')
-    plt.title('M=32, L=128')
+    plt.title(f'M=32, L=128, planted C={chancap}R, decimation')
     plt.ylim(0)
+    plt.grid(); plt.legend()
+    plt.show()
+
+    plot_curve(Rs, METHOD_GREEDY, pa=PowerAlloc.GREEDY, trials=100, fmt='--', label='Greedy', color='gray', alpha=0.8)
+    plot_curve(Rs, METHOD_AMP,   chancap, trials=20, label='AMP', color='orange')
+    plot_curve(Rs, METHOD_DIF,   chancap, trials=20, fmt='-s', label='Diffusion, $\\beta$ side channel', color='purple')
+    plot_curve(Rs, METHOD_DIFAB, chancap, trials=20, fmt='-D', label='Diffusion, $A\\beta$ side-channel', color='blue')
+    plt.plot(Rs, np.exp(-2*Rs), label='$D^\\star(R)$', linewidth=2, color='black')
+    plt.ylabel('Distortion')
+    plt.xlabel('Rate (nats/value)')
+    plt.title(f'M=32, L=128, planted C={chancap}R, no decimation')
+    plt.ylim(0)
+    plt.grid(); plt.legend()
+    plt.show()
+
+
+
+def plot_rd_greedy():
+
+    Rs = np.arange(0.3, 1.4, 0.05)
+
+    # greedy
+    # plot_curve(Rs, METHOD_GREEDY, pa=PowerAlloc.GREEDY, trials=100, fmt='--', label='Greedy', color='gray', alpha=0.8)
+
+    plot_curve(Rs, METHOD_AMP, trials=60, lamda=1.1, fmt='-', label='Decimation', color='orange')
+    # plot_curve(Rs, METHOD_AMP, trials=60, label='Decimation', color='orange')
+    plot_curve(Rs, METHOD_DIF, trials=60, lamda=1.1, fmt='-', label='Diffusion, $\\beta$ side channel', color='purple')
+    plot_curve(Rs, METHOD_DIFAB, trials=60, lamda=1.1, fmt='-', label='Diffusion, $A\\beta$ side-channel', color='blue')
+    R2 = np.arange(0, 1.5, 0.02)
+    plt.plot(R2, np.exp(-2*R2), label='$D^\\star(R)$', linewidth=2, color='black')
+    plt.ylabel('Distortion $||y-A\\hat{\\beta}||^2/n$')
+    plt.xlabel('Rate (nats/sample)')
+    # plt.title('M=32, L=128')
+    plt.ylim(0, 1)
+    plt.xlim(0, 1.5)
     plt.grid(); plt.legend()
     plt.show()
 
@@ -322,15 +364,20 @@ if __name__ == "__main__":
         print('Could not find difdata2.csv')
 
     try:
+
         plot_rd_greedy()
+        # plot_rd_planted(1.0)
+        # plot_rd_planted(1.3)
+
+
     except Exception as e:
         np.savetxt("difdata2.csv", difdata, delimiter=",", fmt=[
-            '%d', '%d', '%.5f', '%d', '%d', '%.5f', '%.5f', '%.5f', '%.5f', '%.5f', '%d', '%d', '%f', '%f', '%f', '%f'])
+            '%.5f', '%d', '%d', '%.5f', '%d', '%d', '%.5f', '%.5f', '%.5f', '%.5f', '%.5f', '%d', '%d', '%f', '%f', '%f', '%f'])
         raise e
 
     # plot_rd()
     np.savetxt("difdata2.csv", difdata, delimiter=",", fmt=[
-            '%d', '%d', '%.5f', '%d', '%d', '%.5f', '%.5f', '%.5f', '%.5f', '%.5f', '%d', '%d', '%f', '%f', '%f', '%f'])
+            '%.5f', '%d', '%d', '%.5f', '%d', '%d', '%.5f', '%.5f', '%.5f', '%.5f', '%.5f', '%d', '%d', '%f', '%f', '%f', '%f'])
         # M, L, R, method, PA, PA_f1, PA_f2, dif_totalt, dif_delta, amp_lambda, amp_iters, num_samples, D, Dstd, u, pu
 
 
