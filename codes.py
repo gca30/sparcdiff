@@ -304,6 +304,29 @@ class DiffusionAEncoder(DiffusionEncoder):
 
 class DiffusionBEncoder(DiffusionEncoder):
 
+    # OLD CODE
+    #     y, beta, theta, tausq, pterm = self.amp.run_special_init(y)
+    # z = np.zeros_like(beta)
+    # num_iters = int(self.totalt/self.deltat)
+    # for k in range(num_iters):
+    #     dk = k * self.deltat
+    #     beta, theta, tausq, cterm  = self.amp.run_specialb(y, dk, z, beta, theta, tausq, pterm)
+    #     pterm += self.deltat * cterm
+    #     z = z + self.deltat * beta + np.sqrt(self.deltat) * np.random.randn(self.code.N)
+    # beta, _, _, _ = self.amp.run_specialb(y, num_iters*self.deltat, z, beta, theta, tausq, pterm)
+    # def run_specialb(self, y: y_t, dk: float, z: beta_t, beta: beta_t, theta: y_t, tausq: float, pterm: y_t) -> tuple[beta_t, y_t, float, y_t]:
+    #     cterm = None
+    #     for t in range(self.iters):
+    #         s = (self.lamda**beta - 1) + beta + self.code.A.T @ theta
+    #         # nbeta = self.denoiser((s + z*ntausq)/(1 + ntausq*dk), tausq/(1+tausq*dk))
+    #         nbeta = self.denoiser((s + z*tausq)/(1 + tausq*dk), tausq)
+    #         cterm = theta/tausq * (1 - np.sum(self.denoiser(s, tausq)**2)/self.code.n)
+    #         ntheta = y - self.code.A @ nbeta + cterm/(1 + tausq*dk) - pterm*tausq/(1+tausq*dk)
+    #         ntausq = self.chan.D/(1-self.chan.D) + (1 - self.se_term(tausq/(1+tausq*dk)))
+    #         theta = ntheta; beta = nbeta; tausq = ntausq
+    #     return beta, theta, tausq, cterm
+
+
     def run(self, y):
         N, lamda, A, n = self.code.N, self.lamda, self.code.A, self.code.n
         t0 = rate_to_snr(self.code.R)
@@ -320,17 +343,17 @@ class DiffusionBEncoder(DiffusionEncoder):
         for dif_i, dif_t in enumerate(np.arange(t0, t0+self.totalt, delta)):
             last_cterm = None
             sumdeltas = dif_i*delta
+            df = 1/(1+tausq*sumdeltas)
             for amp_i in range(self.amp_iters):
-                s1 = (lamda**beta - 1) + (beta + A.T @ theta + gamma*tausq)/(1+delta*tausq)
+                s1 = ((lamda**beta - 1) + beta + A.T @ theta + gamma*tausq)*df
                 nbeta = self.code.denoise_beta(s1, tausq)
-                s2 = beta + A.T @ theta
+                s2 = (lamda**beta - 1) + beta + A.T @ theta
                 temp2 = self.code.denoise_beta(s2, tausq)
                 last_cterm = theta/tausq * (P - np.sum(temp2**2)/n)
-                ntheta = ytilde - A @ nbeta + last_cterm/(1+tausq*sumdeltas) - past_cterms*tausq*delta/(1+tausq*sumdeltas)
-                se_effective_tausq = tausq*(1+sumdeltas)/(1+tausq*sumdeltas)**2
-                ntausq = sigmasq +  P*(1 - AMPEncoder.se_term(self.code, se_effective_tausq))
+                ntheta = ytilde - A @ nbeta + last_cterm*df - past_cterms*tausq*df
+                ntausq = sigmasq +  P*(1 - AMPEncoder.se_term(self.code, tausq*df))
                 theta = ntheta; beta = nbeta; tausq = ntausq
-            past_cterms += last_cterm
+            past_cterms += last_cterm*delta
             gamma = gamma + beta*delta + np.random.randn(N)*np.sqrt(delta)
         return beta*factor
 

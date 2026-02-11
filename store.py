@@ -99,12 +99,6 @@ def true_run(o, trials):
         encoder = DiffusionAEncoder(code, totalt=o['t'], deltat=o['delta'], amp_iters=o['amp_iters'], amp_lamda=or_else(o, 'lambda', 1))
     elif o['_'] == 'difb':
         encoder = DiffusionBEncoder(code, totalt=o['t'], deltat=o['delta'], amp_iters=o['amp_iters'], amp_lamda=or_else(o, 'lambda', 1))
-    # elif o['_'] == 'difab':
-    #     encoder = ABDiffusionEncoder(code, totalt=o['t'], deltat=o['delta'], amp_iters=o['amp_iters'], amp_lamda=o['lambda'], debug=or_else(o, 'debug', False))
-    # elif o['_'] == 'difb':
-    #     encoder = BDiffusionEncoder(code, totalt=o['t'], deltat=o['delta'], amp_iters=o['amp_iters'], amp_lamda=o['lambda'], debug=or_else(o, 'debug', False))
-    # elif o['_'] == 'difm':
-    #     encoder = MDiffusionEncoder(code, totalt=o['t'], deltat=o['delta'], amp_iters=o['amp_iters'], amp_lamda=o['lambda'], debug=or_else(o, 'debug', False))
     Ds = np.zeros(trials)
     us = np.zeros(trials)
     pus = np.zeros(trials)
