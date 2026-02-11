@@ -1,0 +1,78 @@
+import numpy as np
+import matplotlib.pyplot as plt
+# import sys
+import math
+from codes import *
+from store import *
+
+def run_tests():
+    M = 32; L = 128
+    R = np.arange(0.2, 1.45, 0.05)
+    D = np.exp(-2*R)
+    ns = np.astype(L*math.log(M)/R, np.int32)
+    true_run(oparse(f'(difb; code=(M={M}; L={L}; n={ns[len(ns)//2]}; pa=(mod; a=0.85; f=0.7)); t=1.0; delta=0.1; lambda=1; amp_iters=10; debug=1)'), 5)
+    true_run(oparse(f'(difab; code=(M={M}; L={L}; n={ns[-1]}; pa=(mod; a=0.85; f=0.7)); t=2.0; delta=0.1; amp_iters=8; lambda=1.1; debug=1)'), 5)
+
+def run_plots():
+    R = np.arange(0, 1.5, 0.05)
+    D = np.exp(-2*R)
+    plt.plot(R, D, label='$D^\\star(R)$')
+    
+    M = 32; L = 128
+    R = np.arange(0.2, 1.45, 0.05)
+    D = np.exp(-2*R)
+    ns = np.astype(L*math.log(M)/R, np.int32)
+    factors = np.sqrt(1-D)
+    print(f"n between {ns[0].item()} and {ns[-1].item()}")
+    plt.plot(R, [rund(oparse(
+        f'(greedy; code=(M={M}; L={L}; n={n}; pa=greedy))'
+    ), 200) for n in ns], '--', color='gray', label='Greedy')
+    # data = np.array([run(oparse(f'(amp; code=(M={M}; L={L}; n={n}; pa=(mod; a=0.85; f=0.7)); factor={factors[i]}; iters=15)'), 100) for i, n in enumerate(ns)])
+    # plt.plot(R, data[:,0], label='AMP')
+    data = np.array([run(oparse(f'(amp; code=(M={M}; L={L}; n={n}; pa=(mod; a=0.85; f=0.7)); factor={factors[i]}; iters=15; lambda=1.1)'), 200) for i, n in enumerate(ns)])
+    plt.plot(R, data[:,0], label='Decimation')
+    data = np.array([run(oparse(f'(difb; code=(M={M}; L={L}; n={n}; pa=(mod; a=0.85; f=0.7)); t=1.0; delta=0.1; amp_iters=15; lambda=1.1)'), 80) for i, n in enumerate(ns)])
+    plt.plot(R, data[:,0], label='B diffusion')
+    data = np.array([run(oparse(f'(difab; code=(M={M}; L={L}; n={n}; pa=(mod; a=0.85; f=0.7)); t=1.0; delta=0.1; amp_iters=15; lambda=1.1)'), 80) for i, n in enumerate(ns)])
+    plt.plot(R, data[:,0], label='Ab diffusion')
+    # data = np.array([run(oparse(f'(difm; code=(M={M}; L={L}; n={n}; pa=(mod; a=0.85; f=0.7)); t=1.0; delta=0.1; amp_iters=15; lambda=1.0)'), 30) for i, n in enumerate(ns)])
+    # plt.plot(R, data[:,0], label='Ab diffusion + new terms')
+    
+    # data = np.array([run(oparse(f'(difab; code=(M={M}; L={L}; n={n}; pa=(mod; a=0.85; f=0.7)); t=1.0; delta=0.1; amp_iters=10; lambda=1.1)'), 8) for i, n in enumerate(ns)])
+    # plt.plot(R, data[:,0], label='Ab diffusion 2')
+    plt.ylim(0, 1.0)
+    plt.xlim(0.0, 1.5)
+    plt.xlabel('Rate (nats/sample)')
+    plt.ylabel('Distortion $||y - A\\hat{\\beta}||^2/n$')
+    plt.grid()
+    plt.legend()
+    plt.show()
+
+def plot_rd(max_r):
+    R = np.arange(0, max_r, 0.05)
+    D = np.exp(-2*R)
+    plt.plot(R, D, label='$D^\\star(R)$')
+
+def plot_show():
+    plt.ylim(0, 1.0)
+    plt.xlim(0.0, 1.5)
+    plt.xlabel('Rate (nats/sample)')
+    plt.ylabel('Distortion $||y - A\\hat{\\beta}||^2/n$')
+    plt.grid()
+    plt.legend()
+    plt.show()
+
+def run_new():
+    plot_rd(1.5)
+    M = 32; L = 128
+    R = np.arange(0.2, 1.5, 0.05)
+    ns = np.astype(L*math.log(M)/R, np.int32)
+    plt.plot(R, [rund(f'(greedy; code=(M={M}; L={L}; n={n}; pa=greedy))', 200) for n in ns], '--', color='gray', label='Greedy')
+    plot_show()
+
+def main():
+    run_new()
+
+if __name__ == "__main__":
+    run_main(main)
+

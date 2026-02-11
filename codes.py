@@ -119,7 +119,7 @@ class SparseRegressionCode:
     def rand_y(self) -> y_t:
         return np.random.randn(self.n)
 
-    def rand_qbeta(self) -> qbeta_t:
+    def rand_qbeta(self):
         return np.array(np.random.rand(self.L)*self.M, dtype=np.int32)
 
     def dequantize(self, qbeta: qbeta_t, factor=1):
@@ -127,7 +127,7 @@ class SparseRegressionCode:
         b[np.arange(0, self.N, self.M) + qbeta] = self.cl*factor
         return b
     
-    def quantize(self, beta) -> qbeta_t:
+    def quantize(self, beta):
         return np.argmax(beta.reshape((self.L, self.M)), axis=1)
 
     def quant_uncertainty(self, beta, factor=1):
@@ -145,7 +145,6 @@ class SparseRegressionCode:
         exponents = s.reshape((L, M)) * cl[:, np.newaxis] / tausq
         softmaxed = sc.special.softmax(exponents, axis=1) * cl[:, np.newaxis]
         return softmaxed.reshape((L*M,))
-    
 
 class Encoder:
 
@@ -157,11 +156,11 @@ class Encoder:
         """Computes E[beta | y] (gives uncertain estimate)"""
         return self.code.dequantize(self.encode(y), self.factor)
 
-    def encode(self, y) -> qbeta_t:
+    def encode(self, y):
         """Computes qbeta | y (gives already qunatized estimate)"""
         return self.code.quantize(self.run(y))
     
-    def encodeu(self, y) -> tuple[qbeta_t, float, float, float]:
+    def encodeu(self, y):
         """Computes qbeta | y and gives the quantized value, quantization error, uncertainty and power uncertainty"""
         beta = self.run(y)
         qbeta = self.code.quantize(beta)
@@ -169,13 +168,28 @@ class Encoder:
         D = np.mean((y - self.code.A @ betahat)**2)
         return qbeta, D, self.code.quant_uncertainty(beta, self.factor), self.code.quant_power_uncertainty(beta, self.factor)
 
+def rate_to_snr(R): return np.exp(2*R)-1 # (1-e^-2R)/e^-2R
+def snr_to_factor(t): return np.sqrt(t/(t+1))
+def rate_to_factor(R): return snr_to_factor(rate_to_snr(R))
+
+class DiffusionEncoder(Encoder):
+
+    def __init__(self, code, totalt = 1.0, deltat = 0.1, amp_iters = 15, amp_lamda = 1, debug=False):
+        t = rate_to_snr(code.R)
+        Encoder.__init__(self, code, factor=snr_to_factor(t))
+        self.totalt = totalt
+        self.deltat = deltat
+        self.debug = debug
+        self.amp_iters = amp_iters
+        self.lamda = amp_lamda
+
 
 class GreedyEncoder(Encoder):
 
     def __init__(self, code):
         Encoder.__init__(self, code)
 
-    def encode(self, y) -> qbeta_t:
+    def encode(self, y):
         L, M, A, cl = self.code.L, self.code.M, self.code.A, self.code.cl
         r = y
         qbeta = np.zeros(L, dtype=np.int32)
@@ -187,7 +201,7 @@ class GreedyEncoder(Encoder):
 
 class AMPEncoder(Encoder):
 
-    def __init__(self, code, factor = 1, totalp=1, iters = 15, lamda = 1):
+    def __init__(self, code, factor = 1, totalp = 1, iters = 15, lamda = 1):
         Encoder.__init__(self, code, factor=factor)
         self.fxl = self.get_fxl(self.code.M)
         self.lamda = lamda
@@ -220,117 +234,7 @@ class AMPEncoder(Encoder):
     def se_term(code, tausq, factor=1):
         """Computes x_t from SPARC AMP paper"""
         L, M, cl, Pl = code.L, code.M, code.cl*factor, code.Pl
-        return np.sum(get_fxl(M)(cl*np.sqrt(1/tausq))*Pl)
-
-    def run1_init(self, y) -> tuple[beta_t, y_t, float, y_t]:
-        N, n = self.code.N, self.code.n
-        beta = np.zeros(N)
-        theta = np.copy(y)
-        tausq = 1
-        pterm = np.zeros(n)
-        return beta, theta, tausq, pterm
-
-    def run1_ab(self, y, beta, theta, tausq, pterm) -> tuple[beta_t, y_t, float, y_t]:
-        N, lamda, A, n = self.code.N, self.lamda, self.code.A, self.code.n
-        cterm = None
-        P = self.factor**2
-        sigmasq = self.totalp - P
-        for t in range(self.iters):
-            s = (self.lamda**beta - 1) + beta + A.T @ theta
-            nbeta = self.denoiser(s, tausq)
-            cterm = theta/tausq * (P - np.sum(nbeta**2)/n)
-            ntheta = y - A @ nbeta + cterm - pterm
-            ntausq = sigmasq + P*(1 - self.se_term(tausq))
-            theta = ntheta; beta = nbeta; tausq = ntausq
-        return beta, theta, tausq, cterm
-
-    def debug_run1_ab(self, y, beta, theta, tausq, pterm):
-        N, lamda, A, n = self.code.N, self.lamda, self.code.A, self.code.n
-        cterm = None
-        P = self.factor**2
-        sigmasq = self.totalp - P
-        dbg_theta = np.zeros(self.iters)
-        dbg_tausq = np.zeros(self.iters)
-        for t in range(self.iters):
-            s = (self.lamda**beta - 1) + beta + A.T @ theta
-            nbeta = self.denoiser(s, tausq)
-            cterm = theta/tausq * (P - np.sum(nbeta**2)/n)
-            ntheta = y - A @ nbeta + cterm - pterm
-            ntausq = sigmasq + P*(1 - self.se_term(tausq))
-            dbg_theta[t] = np.mean(theta**2)
-            dbg_tausq[t] = tausq
-            theta = ntheta; beta = nbeta; tausq = ntausq
-        return beta, theta, tausq, cterm, dbg_theta, dbg_tausq
-
-    def run1_b(self, y, dk, z, beta, theta, tausq, pterm) -> tuple[beta_t, y_t, float, y_t]:
-        # N, lamda, A, n = self.code.N, self.lamda, self.code.A, self.code.n
-        # cterm = None
-        # P = self.factor**2
-        # sigmasq = self.totalp - P
-        # for t in range(self.iters):
-        #     s = (lamda**beta - 1) + beta + A.T @ theta
-        #     # nbeta = self.denoiser((s + z*ntausq)/(1 + ntausq*dk), tausq/(1+tausq*dk))
-        #     nbeta = self.denoiser((s + z*tausq)/(1 + ntausq*dk), tausq)
-        #     cterm = theta/tausq * (P - np.sum(self.denoiser(s, tausq)**2)/n)
-        #     ntheta = y - A @ nbeta + cterm - pterm
-        #     ntausq = sigmasq + P*(1 - self.se_term(tausq/(1+tausq*dk)))
-        #     # combined var: 1/(1/tausq+dk) = tausq/(1+dk*tausq)
-        #     theta = ntheta; beta = nbeta; tausq = ntausq
-        # return beta, theta, tausq, cterm
-        N, lamda, A, n = self.code.N, self.lamda, self.code.A, self.code.n
-        cterm = None
-        P = self.factor**2
-        sigmasq = self.totalp - P
-        for t in range(self.iters):
-            s = (lamda**beta - 1) + beta + A.T @ theta
-            # nbeta = self.denoiser((s + z*ntausq)/(1 + ntausq*dk), tausq/(1+tausq*dk))
-            nbeta = self.denoiser(s + z*tausq, tausq)
-            cterm = theta/tausq * (P - np.sum(self.denoiser(s, tausq)**2)/n)
-            ntheta = y - A @ nbeta + cterm/(1 + tausq*dk) - pterm
-            cterm = cterm/self.code.alpha*dk * (P - np.sum(nbeta**2)/n)
-            ntausq = sigmasq + P*(1 - self.se_term(tausq/(1+tausq*dk)))
-            theta = ntheta; beta = nbeta; tausq = ntausq
-        return beta, theta, tausq, cterm
-
-    def debug_run1_b(self, y, dk, z, beta, theta, tausq, pterm):
-        N, lamda, A, n = self.code.N, self.lamda, self.code.A, self.code.n
-        cterm = None
-        P = self.factor**2
-        sigmasq = self.totalp - P
-        dbg_theta = np.zeros(self.iters)
-        dbg_tausq = np.zeros(self.iters)
-        for t in range(self.iters):
-            s = (lamda**beta - 1) + beta + A.T @ theta
-            # nbeta = self.denoiser((s + z*ntausq)/(1 + ntausq*dk), tausq/(1+tausq*dk))
-            nbeta = self.denoiser(s + z*tausq, tausq)
-            cterm = theta/tausq * (P - np.sum(self.denoiser(s, tausq)**2)/n)
-            ntheta = y - A @ nbeta + cterm/(1 + tausq*dk) - pterm
-            cterm = cterm/self.code.alpha*dk * (P - np.sum(nbeta**2)/n)
-            ntausq = sigmasq + P*(1 - self.se_term(tausq/(1+tausq*dk)))
-            dbg_theta[t] = np.mean(theta**2)
-            dbg_tausq[t] = tausq
-            theta = ntheta; beta = nbeta; tausq = ntausq
-        return beta, theta, tausq, cterm, dbg_theta, dbg_tausq
-
-    def run1_m(self, ngamma, beta, theta, tausq, pterm, sterm, rhokappa, rho0, omegaterm):
-        N, lamda, A, n = self.code.N, self.lamda, self.code.A, self.code.n
-        P = self.factor**2
-        sigmasq = self.totalp - P
-        cterm = None
-        omegasq = None
-        # sterm is sum_k delta_k/rhokappa beta^kT
-        # pterm is sum_k delta_k/rhokappa theta^kT-1/n E[div eta...] 
-        # omegaterm is \sum delta_k^2/rhokappa^2 omegasq_kT
-        for t in range(self.iters):
-            s = (lamda**beta - 1) + beta + A.T @ theta - sterm
-            # nbeta = self.denoiser((s + z*ntausq)/(1 + ntausq*dk), tausq/(1+tausq*dk))
-            nbeta = self.denoiser(s*rhokappa/rho0, tausq*(rhokappa/rho0)**2)
-            cterm = (rho0/rhokappa)**2 * theta/tausq * (P - np.sum(nbeta**2)/n)
-            ntheta = ngamma - A @ nbeta + cterm - pterm
-            omegasq = P*(1 - self.se_term(tausq*(rhokappa/rho0)**2))
-            ntausq = omegasq + (rho0**2*sigmasq + rhokappa-rho0)/rhokappa**2 + omegaterm
-            theta = ntheta; beta = nbeta; tausq = ntausq
-        return beta, theta, tausq, cterm, omegasq
+        return np.sum(AMPEncoder.get_fxl(M)(cl*np.sqrt(1/tausq))*Pl)
 
     def run(self, y):
         N, lamda, A, n = self.code.N, self.lamda, self.code.A, self.code.n
@@ -341,36 +245,28 @@ class AMPEncoder(Encoder):
         sigmasq = self.totalp - P
         for t in range(self.iters):
             s = (lamda**beta - 1) + beta + A.T @ theta
-            nbeta = self.code.denoise_beta(s, tausq)
+            nbeta = self.code.denoise_beta(s, tausq, factor=self.factor)
             ntheta = y - A @ nbeta + theta/tausq * (P - np.sum(nbeta**2)/n)
-            ntausq = sigmasq +  P*(1 - self.se_term(tausq))
+            ntausq = sigmasq +  P*(1 - AMPEncoder.se_term(self.code, tausq, factor=self.factor))
             theta = ntheta; beta = nbeta; tausq = ntausq
         return beta
 
-class DiffusionEncoder(Encoder):
-
-    def __init__(self, code, totalt = 1.0, deltat = 0.1, amp_iters = 15, amp_lamda = 1, debug=False):
-        Encoder.__init__(self, code, factor=np.sqrt(1-np.exp(-2*code.R)))
-        self.totalt = totalt
-        self.deltat = deltat
-        self.debug = debug
-        self.amp_iters = amp_iters
-        self.amp_lamda = amp_lamda
-
-class Diffusion0Encoder(Diffusion1Encoder):
+class Diffusion0Encoder(DiffusionEncoder):
 
     def run(self, y):
+        # TODO: double check if this is correct
         N, lamda, A, n = self.code.N, self.lamda, self.code.A, self.code.n
-        t0 = np.exp(2*code.R)-1
-        gamma = y*t0
+        t0 = rate_to_snr(self.code.R)
+        factor = snr_to_factor(t0)
+        gamma = y/factor*t0
         final_beta = None
-        for dif_i, dif_t in enumerate(dif_ts):
-            P = t0/(1+t0)
-            sigmasq = 1/(1+t0)
-            theta = gamma/dif_t
-            tausq = 1
+        P = 1
+        for dif_i, dif_t in enumerate(np.arange(t0, t0+self.totalt, self.deltat)):
             beta = np.zeros(N)
-            for amp_t in range(self.amp_iters):
+            theta = gamma/dif_t
+            sigmasq = 1/dif_t
+            tausq = 1+1/dif_t
+            for amp_i in range(self.amp_iters):
                 s = (lamda**beta - 1) + beta + A.T @ theta
                 nbeta = self.code.denoise_beta(s, tausq)
                 ntheta = gamma/dif_t - A @ nbeta + theta/tausq * (P - np.sum(nbeta**2)/n)
@@ -378,112 +274,170 @@ class Diffusion0Encoder(Diffusion1Encoder):
                 theta = ntheta; beta = nbeta; tausq = ntausq
             final_beta = beta
             gamma = gamma + (A@beta)*self.deltat + np.random.randn(n)*np.sqrt(self.deltat)
-        return final_beta
+        return final_beta*factor
 
-class MDiffusionEncoder(Encoder):
-
-    def __init__(self, code, totalt = 1.0, deltat = 0.1, amp_iters = 15, amp_lamda = 1, debug=False):
-        # factor = sqrt(1-D) = sqrt(1-e^(-2R))
-        Encoder.__init__(self, code, factor=np.sqrt(1-np.exp(-2*code.R)))
-        self.totalt = totalt
-        self.deltat = deltat
-        self.debug = debug
-        self.amp = AMPEncoder(code, factor=self.factor, iters=amp_iters, lamda=amp_lamda)
-
-    # run1_m(self, ngamma, beta, theta, tausq, pterm, sterm, rhokappa, rho0, omegaterm):
-    #     return beta, theta, tausq, cterm, omegasq
+class DiffusionAEncoder(DiffusionEncoder):
 
     def run(self, y):
-        deltat, ai, A = self.deltat, self.amp.iters, self.code.A
-        beta, theta, tausq, pterm = self.amp.run1_init(y)
-        num_iters = int(self.totalt/deltat)
-        # sterm is sum_k delta_k/rhokappa beta^kT
-        # pterm is sum_k delta_k/rhokappa theta^kT-1/n E[div eta...] 
-        # omegaterm is sum_k delta_k^2/rhokappa^2 omegasq_kT
-        sterm = np.zeros(self.code.N)
-        omegaterm = 0
-        z = y
-        rho0 = 1
-        for k in range(num_iters):
-            rhokappa = rho0 + k*deltat
-            beta, theta, tausq, cterm, omegasq = self.amp.run1_m(z/rhokappa, beta, theta, tausq, pterm/rhokappa, sterm/rhokappa, rhokappa, rho0, omegaterm/rhokappa**2)
-            sterm += deltat * beta
-            pterm += cterm*deltat
-            omegaterm += deltat**2 * omegasq
-            z = z + deltat * (A@beta) + np.sqrt(deltat) * np.random.randn(self.code.n)
-        # beta, _, _, _, _, _ = self.amp.run1_m(y, num_iters*deltat, z, beta, theta, tausq, pterm)
-        return beta
+        N, lamda, A, n = self.code.N, self.lamda, self.code.A, self.code.n
+        t0 = rate_to_snr(self.code.R)
+        factor = snr_to_factor(t0)
+        gamma = y/factor*t0 # scale such that P=t0/(1+t0) becomes P=1, then scale to start diffusion
+        P = 1
+        theta = gamma/t0
+        tausq = 1+1/t0
+        past_cterms = np.zeros(n)
+        beta = np.zeros(N)
+        for dif_i, dif_t in enumerate(np.arange(t0, t0+self.totalt, self.deltat)):
+            sigmasq = 1/dif_t
+            last_cterm = None
+            for amp_i in range(self.amp_iters):
+                s = (lamda**beta - 1) + beta + A.T @ theta
+                nbeta = self.code.denoise_beta(s, tausq)
+                last_cterm = theta/tausq * (P - np.sum(nbeta**2)/n)
+                ntheta = gamma/dif_t - A @ nbeta + last_cterm - past_cterms*self.deltat/dif_t
+                ntausq = sigmasq +  P*(1 - AMPEncoder.se_term(self.code, tausq))
+                theta = ntheta; beta = nbeta; tausq = ntausq
+            past_cterms += last_cterm
+            gamma = gamma + (A@beta)*self.deltat + np.random.randn(n)*np.sqrt(self.deltat)
+        return beta*factor
+
+class DiffusionBEncoder(DiffusionEncoder):
+
+    def run(self, y):
+        N, lamda, A, n = self.code.N, self.lamda, self.code.A, self.code.n
+        t0 = rate_to_snr(self.code.R)
+        factor = snr_to_factor(t0)
+        gamma = np.zeros(N)
+        ytilde = y/factor
+        P = 1
+        sigmasq = 1/t0
+        tausq = 1+1/t0
+        theta = ytilde
+        beta = np.zeros(N)
+        delta = self.deltat
+        past_cterms = np.zeros(n)
+        for dif_i, dif_t in enumerate(np.arange(t0, t0+self.totalt, delta)):
+            last_cterm = None
+            sumdeltas = dif_i*delta
+            for amp_i in range(self.amp_iters):
+                s1 = (lamda**beta - 1) + (beta + A.T @ theta + gamma*tausq)/(1+delta*tausq)
+                nbeta = self.code.denoise_beta(s1, tausq)
+                s2 = beta + A.T @ theta
+                temp2 = self.code.denoise_beta(s2, tausq)
+                last_cterm = theta/tausq * (P - np.sum(temp2**2)/n)
+                ntheta = ytilde - A @ nbeta + last_cterm/(1+tausq*sumdeltas) - past_cterms*tausq*delta/(1+tausq*sumdeltas)
+                se_effective_tausq = tausq*(1+sumdeltas)/(1+tausq*sumdeltas)**2
+                ntausq = sigmasq +  P*(1 - AMPEncoder.se_term(self.code, se_effective_tausq))
+                theta = ntheta; beta = nbeta; tausq = ntausq
+            past_cterms += last_cterm
+            gamma = gamma + beta*delta + np.random.randn(N)*np.sqrt(delta)
+        return beta*factor
+
+# class MDiffusionEncoder(Encoder):
+
+#     def __init__(self, code, totalt = 1.0, deltat = 0.1, amp_iters = 15, amp_lamda = 1, debug=False):
+#         # factor = sqrt(1-D) = sqrt(1-e^(-2R))
+#         Encoder.__init__(self, code, factor=np.sqrt(1-np.exp(-2*code.R)))
+#         self.totalt = totalt
+#         self.deltat = deltat
+#         self.debug = debug
+#         self.amp = AMPEncoder(code, factor=self.factor, iters=amp_iters, lamda=amp_lamda)
+
+#     # run1_m(self, ngamma, beta, theta, tausq, pterm, sterm, rhokappa, rho0, omegaterm):
+#     #     return beta, theta, tausq, cterm, omegasq
+
+#     def run(self, y):
+#         deltat, ai, A = self.deltat, self.amp.iters, self.code.A
+#         beta, theta, tausq, pterm = self.amp.run1_init(y)
+#         num_iters = int(self.totalt/deltat)
+#         # sterm is sum_k delta_k/rhokappa beta^kT
+#         # pterm is sum_k delta_k/rhokappa theta^kT-1/n E[div eta...] 
+#         # omegaterm is sum_k delta_k^2/rhokappa^2 omegasq_kT
+#         sterm = np.zeros(self.code.N)
+#         omegaterm = 0
+#         z = y
+#         rho0 = 1
+#         for k in range(num_iters):
+#             rhokappa = rho0 + k*deltat
+#             beta, theta, tausq, cterm, omegasq = self.amp.run1_m(z/rhokappa, beta, theta, tausq, pterm/rhokappa, sterm/rhokappa, rhokappa, rho0, omegaterm/rhokappa**2)
+#             sterm += deltat * beta
+#             pterm += cterm*deltat
+#             omegaterm += deltat**2 * omegasq
+#             z = z + deltat * (A@beta) + np.sqrt(deltat) * np.random.randn(self.code.n)
+#         # beta, _, _, _, _, _ = self.amp.run1_m(y, num_iters*deltat, z, beta, theta, tausq, pterm)
+#         return beta
     
 
-class BDiffusionEncoder(Encoder):
+# class BDiffusionEncoder(Encoder):
 
-    def __init__(self, code, totalt = 1.0, deltat = 0.1, amp_iters = 15, amp_lamda = 1, debug=False):
-        # factor = sqrt(1-D) = sqrt(1-e^(-2R))
-        Encoder.__init__(self, code, factor=np.sqrt(1-np.exp(-2*code.R)))
-        self.totalt = totalt
-        self.deltat = deltat
-        self.debug = debug
-        self.amp = AMPEncoder(code, factor=self.factor, iters=amp_iters, lamda=amp_lamda)
+#     def __init__(self, code, totalt = 1.0, deltat = 0.1, amp_iters = 15, amp_lamda = 1, debug=False):
+#         # factor = sqrt(1-D) = sqrt(1-e^(-2R))
+#         Encoder.__init__(self, code, factor=np.sqrt(1-np.exp(-2*code.R)))
+#         self.totalt = totalt
+#         self.deltat = deltat
+#         self.debug = debug
+#         self.amp = AMPEncoder(code, factor=self.factor, iters=amp_iters, lamda=amp_lamda)
 
-    def run(self, y):
-        deltat, ai = self.deltat, self.amp.iters
-        beta, theta, tausq, pterm = self.amp.run1_init(y)
-        z = np.zeros_like(beta)
-        num_iters = int(self.totalt/deltat)
-        p_theta = np.zeros(num_iters*ai)
-        p_tausq = np.zeros(num_iters*ai)
-        for k in range(num_iters):
-            dk = k * deltat
-            beta, theta, tausq, pterm, dbg_theta, dbg_tausq  = self.amp.debug_run1_b(y, dk, z, beta, theta, tausq, pterm)
-            p_theta[(k*ai):((k+1)*ai)] = dbg_theta
-            p_tausq[(k*ai):((k+1)*ai)] = dbg_tausq
-            z = z + deltat * beta + np.sqrt(deltat) * np.random.randn(self.code.N)
-        beta, _, _, _ = self.amp.run1_b(y, num_iters*deltat, z, beta, theta, tausq, pterm)
-        if self.debug != False:
-            plt.plot(range(num_iters*ai), p_theta, label='$||\\theta^t||^2/n$')
-            plt.plot(range(num_iters*ai), p_tausq, label='$\\tau_t^2$')
-            plt.legend()
-            plt.grid()
-            plt.title('B Diffusion iterations')
-            plt.show()
-        return beta
+#     def run(self, y):
+#         deltat, ai = self.deltat, self.amp.iters
+#         beta, theta, tausq, pterm = self.amp.run1_init(y)
+#         z = np.zeros_like(beta)
+#         num_iters = int(self.totalt/deltat)
+#         p_theta = np.zeros(num_iters*ai)
+#         p_tausq = np.zeros(num_iters*ai)
+#         for k in range(num_iters):
+#             dk = k * deltat
+#             beta, theta, tausq, pterm, dbg_theta, dbg_tausq  = self.amp.debug_run1_b(y, dk, z, beta, theta, tausq, pterm)
+#             p_theta[(k*ai):((k+1)*ai)] = dbg_theta
+#             p_tausq[(k*ai):((k+1)*ai)] = dbg_tausq
+#             z = z + deltat * beta + np.sqrt(deltat) * np.random.randn(self.code.N)
+#         beta, _, _, _ = self.amp.run1_b(y, num_iters*deltat, z, beta, theta, tausq, pterm)
+#         if self.debug != False:
+#             plt.plot(range(num_iters*ai), p_theta, label='$||\\theta^t||^2/n$')
+#             plt.plot(range(num_iters*ai), p_tausq, label='$\\tau_t^2$')
+#             plt.legend()
+#             plt.grid()
+#             plt.title('B Diffusion iterations')
+#             plt.show()
+#         return beta
 
 
-class ABDiffusionEncoder(Encoder):
+# class ABDiffusionEncoder(Encoder):
 
-    def __init__(self, code, totalt = 1.0, deltat = 0.1, amp_iters = 15, amp_lamda = 1, debug=False):
-        Encoder.__init__(self, code, factor=np.sqrt(1-np.exp(-2*code.R)))
-        self.totalt = totalt
-        self.deltat = deltat
-        self.debug = debug
-        self.amp = AMPEncoder(code, iters=amp_iters, lamda=amp_lamda)
+#     def __init__(self, code, totalt = 1.0, deltat = 0.1, amp_iters = 15, amp_lamda = 1, debug=False):
+#         Encoder.__init__(self, code, factor=np.sqrt(1-np.exp(-2*code.R)))
+#         self.totalt = totalt
+#         self.deltat = deltat
+#         self.debug = debug
+#         self.amp = AMPEncoder(code, iters=amp_iters, lamda=amp_lamda)
 
-    def run(self, y):
-        deltat, R, ai = self.deltat, self.code.R, self.amp.iters
-        beta, theta, tausq, pterm = self.amp.run1_init(y)
-        t0 = np.exp(2*R)-1
-        z = y*t0*(1+1/t0)
-        num_iters = int(self.totalt/deltat)
-        p_theta = np.zeros(num_iters*ai)
-        p_tausq = np.zeros(num_iters*ai)
-        for k in range(num_iters):
-            t = t0 + k * deltat
-            self.amp.factor = 1
-            self.amp.totalp = 1 + 1/t
-            beta, theta, tausq, cterm, dbg_theta, dbg_tausq = self.amp.debug_run1_ab(z/t, beta, theta, tausq, pterm)
-            p_theta[(k*ai):((k+1)*ai)] = dbg_theta
-            p_tausq[(k*ai):((k+1)*ai)] = dbg_tausq
-            pterm += deltat * cterm
-            z = z + deltat * (self.code.A @ beta) + np.sqrt(deltat) * np.random.randn(self.code.n)
-        t = t0 + num_iters*deltat
-        beta, _, _, _ = self.amp.run1_ab(z/t, beta, theta, tausq, pterm)
-        if self.debug != False:
-            plt.plot(range(num_iters*ai), p_theta, label='$||\\theta^t||^2/n$')
-            plt.plot(range(num_iters*ai), p_tausq, label='$\\tau_t^2$')
-            plt.title('AB Diffusion iterations')
-            plt.grid()
-            plt.legend()
-            plt.show()
-        return beta
+#     def run(self, y):
+#         deltat, R, ai = self.deltat, self.code.R, self.amp.iters
+#         beta, theta, tausq, pterm = self.amp.run1_init(y)
+#         t0 = np.exp(2*R)-1
+#         z = y*t0*(1+1/t0)
+#         num_iters = int(self.totalt/deltat)
+#         p_theta = np.zeros(num_iters*ai)
+#         p_tausq = np.zeros(num_iters*ai)
+#         for k in range(num_iters):
+#             t = t0 + k * deltat
+#             self.amp.factor = 1
+#             self.amp.totalp = 1 + 1/t
+#             beta, theta, tausq, cterm, dbg_theta, dbg_tausq = self.amp.debug_run1_ab(z/t, beta, theta, tausq, pterm)
+#             p_theta[(k*ai):((k+1)*ai)] = dbg_theta
+#             p_tausq[(k*ai):((k+1)*ai)] = dbg_tausq
+#             pterm += deltat * cterm
+#             z = z + deltat * (self.code.A @ beta) + np.sqrt(deltat) * np.random.randn(self.code.n)
+#         t = t0 + num_iters*deltat
+#         beta, _, _, _ = self.amp.run1_ab(z/t, beta, theta, tausq, pterm)
+#         if self.debug != False:
+#             plt.plot(range(num_iters*ai), p_theta, label='$||\\theta^t||^2/n$')
+#             plt.plot(range(num_iters*ai), p_tausq, label='$\\tau_t^2$')
+#             plt.title('AB Diffusion iterations')
+#             plt.grid()
+#             plt.legend()
+#             plt.show()
+#         return beta
 
     
