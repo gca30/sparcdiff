@@ -150,7 +150,7 @@ def dbwrite():
     f = open('data.tsv', 'w')
     ml = max(len(k) for k in db.keys())
     head = '# Algorithm specification '
-    f.write(head + ' '*(ml-len(head)) + '\tn_trials\tD                \tsD               \tqe               \tsqe              \tpu              \tspu              \n')
+    f.write(head + ' '*(ml-len(head)) + '\tn_trials\tD                \tsD               \tu               \tsu              \tqe              \tsqe              \n')
     for k in db.keys():
         others = '\t'.join("%.15f" % col for col in db[k][1:])
         kt = k + ' '*(ml-len(k))
